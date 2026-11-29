@@ -3,11 +3,12 @@
 mod backend;
 mod config;
 mod openai;
+mod stream;
 mod structured;
 
 pub use backend::{
     Capabilities, ChatRequest, ChatResponse, LlmBackend, LlmError, Message, MockBackend, Speaker,
-    Usage,
+    Timing, Usage,
 };
 pub use config::{Config, ConfigError, ModelConfig, SchedulerConfig};
 pub use openai::OpenAiCompatible;

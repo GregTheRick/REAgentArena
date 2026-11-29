@@ -35,6 +35,10 @@ struct Score {
     failed: usize,
     seconds: f64,
     completion_tokens: u64,
+    /// Only filled by streaming backends.
+    first_token_seconds: f64,
+    timed_goals: usize,
+    generation_seconds: f64,
 }
 
 pub async fn run(config: &Config, args: Args) -> anyhow::Result<()> {
@@ -67,19 +71,22 @@ pub async fn run(config: &Config, args: Args) -> anyhow::Result<()> {
             );
             match measure(model, &goals, &label).await {
                 Ok(score) => rows.push(row(&label, &score, goals.len())),
-                Err(error) => rows.push(format!("| {label} | skipped: {error:#} | | | | |")),
+                Err(error) => rows.push(format!("| {label} | skipped: {error:#} | | | | | |")),
             }
         }
     }
 
-    println!("| Model | First try | After retry | Failed | Seconds per goal | Output tokens/s |");
-    println!("| --- | --- | --- | --- | --- | --- |");
+    println!(
+        "| Model | First try | After retry | Failed | Seconds per goal | First token (s) | Output tokens/s |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
     for row in rows {
         println!("{row}");
     }
     println!(
-        "\n{} goals. Tokens/s is completion tokens over wall time, so it includes prompt \
-         processing. Time to first token is not measured: the client does not stream.",
+        "\n{} goals. With `stream = true`, tokens/s is measured from the first token; otherwise \
+         it is over the whole call and the first-token time is n/a. Ollama caches the shared \
+         prompt prefix, so first-token times after the first goal are lower than a cold call.",
         goals.len()
     );
     Ok(())
@@ -112,6 +119,12 @@ async fn measure(model: ModelConfig, goals: &[&str], label: &str) -> anyhow::Res
         let seconds = started.elapsed().as_secs_f64();
         score.seconds += seconds;
         score.completion_tokens += attempts.usage.completion_tokens;
+        score.generation_seconds += attempts.generation.as_secs_f64();
+        let first_token = attempts.first_token.map(|t| t.as_secs_f64());
+        if let Some(t) = first_token {
+            score.first_token_seconds += t;
+            score.timed_goals += 1;
+        }
         let outcome = match plan {
             Ok(_) if attempts.calls == 1 => {
                 score.first_try += 1;
@@ -126,8 +139,9 @@ async fn measure(model: ModelConfig, goals: &[&str], label: &str) -> anyhow::Res
                 format!("failed: {error}")
             }
         };
+        let first = first_token.map_or(String::new(), |t| format!(" (first token {t:.1}s)"));
         eprintln!(
-            "{label}: {}/{} {seconds:.1}s {outcome}",
+            "{label}: {}/{} {seconds:.1}s{first} {outcome}",
             index + 1,
             goals.len()
         );
@@ -136,12 +150,19 @@ async fn measure(model: ModelConfig, goals: &[&str], label: &str) -> anyhow::Res
 }
 
 fn row(label: &str, score: &Score, goals: usize) -> String {
+    // Without streaming there is no first-token time, and the rate is over the whole call.
+    let (first_token, rate_seconds) = if score.timed_goals == 0 {
+        ("n/a".to_owned(), score.seconds)
+    } else {
+        let mean = score.first_token_seconds / score.timed_goals as f64;
+        (format!("{mean:.2}"), score.generation_seconds)
+    };
     format!(
-        "| {label} | {} | {} | {} | {:.1} | {:.1} |",
+        "| {label} | {} | {} | {} | {:.1} | {first_token} | {:.1} |",
         score.first_try,
         score.retried,
         score.failed,
         score.seconds / goals as f64,
-        score.completion_tokens as f64 / score.seconds.max(f64::EPSILON),
+        score.completion_tokens as f64 / rate_seconds.max(f64::EPSILON),
     )
 }

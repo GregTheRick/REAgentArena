@@ -3,6 +3,8 @@
 //! The schema goes in twice. `response_format` constrains decoding, but the model never reads
 //! it, so the same schema is put in the prompt to tell it what the fields mean.
 
+use std::time::Duration;
+
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::de::DeserializeOwned;
 
@@ -15,6 +17,10 @@ pub const MAX_RETRIES: u32 = 2;
 pub struct Attempts {
     pub calls: u32,
     pub usage: Usage,
+    /// Time to first token of the first call, if the backend streams.
+    pub first_token: Option<Duration>,
+    /// Time spent generating, summed over the calls that reported it.
+    pub generation: Duration,
 }
 
 /// Asks for a `T`. `validate` holds checks the schema cannot express; its errors are retried
@@ -47,6 +53,12 @@ pub async fn structured<T: DeserializeOwned + JsonSchema>(
         };
         attempts.usage.prompt_tokens += response.usage.prompt_tokens;
         attempts.usage.completion_tokens += response.usage.completion_tokens;
+        if let Some(timing) = response.timing {
+            if attempts.calls == 1 {
+                attempts.first_token = Some(timing.first_token);
+            }
+            attempts.generation += timing.generation;
+        }
 
         let parsed = if response.truncated {
             Err("the reply was cut off at the token limit; be more concise".to_owned())

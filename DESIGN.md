@@ -568,7 +568,7 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 
 - [x] Create the Cargo workspace and the seven empty crates; add `tracing-subscriber` to the CLI
 - [ ] Install Ollama, pull gemma4:31b, gemma4:26b, qwen3.8:27b and qwen3.6:35b, and check `/v1/chat/completions` with curl; run 20 goals through each model and record tokens per second and how many plans parse
-- [x] `arena-llm`: `ChatRequest`/`ChatResponse` structs and an `OpenAiCompatible::chat` built on `reqwest`, non-streaming
+- [x] `arena-llm`: `ChatRequest`/`ChatResponse` structs and an `OpenAiCompatible::chat` built on `reqwest`; streams when the model has `stream = true` but always returns one complete reply
 - [x] Load the model registry from `arena.toml`
 - [x] `arena-core`: `Plan`, `PlanStep`, `Risk` with `serde` and `schemars` derives
 - [x] Validate parsed plans: non-empty, unique IDs, no missing dependencies, no cycles, only known tool names (`read_file`, `list_dir`, `write_file`, `note`)

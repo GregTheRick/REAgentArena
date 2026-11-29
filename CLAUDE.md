@@ -14,7 +14,7 @@ OpenAI-compatible API on Greg's Mac.
 
 - The design was vetted on 2026-11-29: approval token, tool policy and sandboxing sections were revised.
 - Phase 0 is built: the seven-crate workspace, `arena run` and `arena bench`.
-  **Next:** Greg reviews the demo and picks the default model, then Phase 1.
+  The default model is chosen. **Next:** Greg reviews the demo, then Phase 1.
 
 ## How Greg wants to work
 
@@ -38,8 +38,8 @@ OpenAI-compatible API on Greg's Mac.
   calls of equal priority the scheduler serves the model that is already loaded, and reviews are batched.
   Concurrency must stay a config value (`[scheduler] slots`), not an architectural assumption.
 - **Models (Greg prefers Gemma 4):**
-  - Default (supervisor and workers): `gemma4:31b` (dense, better quality) or `gemma4:26b` (MoE, faster).
-    The Phase 0 benchmark decides between them.
+  - Default (supervisor and workers): `gemma4:31b` (dense). Greg chose it on 2026-11-29 after the Phase 0
+    benchmark, although `gemma4:26b` was about three times faster.
   - Reviewer: `qwen3.8:27b` (dense), a different family so it doesn't share the author's blind spots.
     `qwen3.6:35b` (MoE, much faster) is the fallback if 3.8 proves too slow in the benchmark.
   - Second reviewer for high-risk steps: `gpt-oss:20b`.
@@ -100,6 +100,8 @@ cargo fmt --all
 - Structured output: Ollama 0.40.19 enforces `response_format: json_schema` on `/v1/chat/completions`
   (checked 2026-11-29), so the native `/api/chat` fallback is not implemented. The model never reads that
   schema, so it is also put in the prompt.
+- Streaming honours `stream_options.include_usage`, so token counts arrive. `stream = false` still works.
+- Gemma documentation: gemma.ai is the official Google site (ai.google.dev redirects there).
 - Thinking is turned off with `reasoning_effort: "none"` (`thinking = false` in `arena.toml`).
 - `runs/` and `*.db` belong in `.gitignore`.
 - On 2026-11-29: Ollama 0.40.19 with `gemma4:31b-it-q4_K_M` and `gemma4:26b-a4b-it-q4_K_M` pulled (not the short
@@ -114,7 +116,7 @@ Goal: any goal string turns into a valid `Plan` struct from the local model.
 2. Set up the Cargo workspace and the seven crates (stubs are fine except the ones below). Set up `tracing-subscriber` in the CLI.
 3. `arena-core`: `Plan`, `PlanStep`, `Risk` (serde + schemars derives), plus the ID newtypes. Validate parsed plans
    (non-empty, unique step IDs, no missing dependencies, no cycles, only known tool names).
-4. `arena-llm`: `ChatRequest` / `ChatResponse`, an `LlmBackend` trait, `OpenAiCompatible` (non-streaming) and
+4. `arena-llm`: `ChatRequest` / `ChatResponse`, an `LlmBackend` trait, `OpenAiCompatible` (`stream` set per model in `arena.toml`) and
    `MockBackend`. Load the model registry from `arena.toml` (see the TOML example in DESIGN.md, "LLM backend and scheduler").
 5. Structured-output helper: schema from `schemars` → request → serde parse → retry with the error (max 2).
 6. `arena run "<goal>"` prints the parsed plan, pretty-printed.

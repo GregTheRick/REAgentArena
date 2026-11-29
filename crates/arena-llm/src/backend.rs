@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,16 @@ pub struct ChatResponse {
     pub usage: Usage,
     /// The reply was cut off at the token limit.
     pub truncated: bool,
+    /// Only streaming backends can measure this.
+    pub timing: Option<Timing>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// Request sent until the first answer or thinking text: model load plus prompt processing.
+    pub first_token: Duration,
+    /// First text until the end of the stream.
+    pub generation: Duration,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +72,10 @@ pub enum LlmError {
     Http(#[from] reqwest::Error),
     #[error("backend returned {status}: {body}")]
     Status { status: u16, body: String },
+    #[error("stream failed: {0}")]
+    Stream(String),
+    #[error("stream sent nothing for {0} seconds")]
+    Stalled(u64),
     #[error("backend reply had no choices")]
     NoChoices,
     #[error("mock backend has no scripted reply left")]

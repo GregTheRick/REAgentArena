@@ -24,8 +24,14 @@ pub struct ModelConfig {
     #[serde(default)]
     pub thinking: bool,
     pub seed: Option<u64>,
+    /// Ceiling for a whole call, including loading the model.
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub stream: bool,
+    /// Streaming only: longest silence allowed once text has started arriving.
+    #[serde(default = "default_idle_timeout")]
+    pub idle_timeout_secs: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -42,6 +48,9 @@ fn default_max_tokens() -> u32 {
 }
 fn default_timeout() -> u64 {
     600
+}
+fn default_idle_timeout() -> u64 {
+    60
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
