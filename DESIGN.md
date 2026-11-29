@@ -435,6 +435,27 @@ slots = 1
 - Keep schemas small and flat; small models handle shallow structures far better.
 - A parsed value is then validated semantically. For a `Plan`: at least one step, unique step IDs, no missing dependencies, no cycles and only known tool names (the prompt lists them). Failures count as parse failures.
 
+**Thinking**
+
+- Agents are not forced to interleave thought and output. Gemma 4 31B did not do it in nine tries on 2026-11-29, even when asked.
+- Within one model turn (since the last `user` message), each thought is kept in order and sent back between tool calls, as the [Gemma documentation](https://gemma.ai/get-started/capabilities/thinking/) asks. Ollama accepts it as `reasoning` on assistant messages and drops it from earlier turns. So observations go back as tool results, not as new `user` messages.
+- A reply is therefore an ordered list of thought, text and tool-call segments. Only a streamed reply preserves the order. The client does not keep thoughts yet (Phase 2).
+- Later, if earlier reasoning should survive across turns: a fresh context of the same model summarises it, and the summary goes back as ordinary text labelled as a summary. The event log keeps the original.
+- The runtime stays on the chat API. Raw mode would need our own template per model family, and a JSON schema there applies from the first token, which suppresses thinking.
+
+**Control tokens**
+
+Text that spells a model's control token (such as `<|turn>`) is treated by llama.cpp as the real token, and Ollama does not escape it. A web page, file or tool description could forge a system turn through the ordinary chat API (checked on 2026-11-29). Gemma asked to copy a real token also stops early; it copies a placeholder correctly.
+
+1. **Encode in one place**, where `arena-llm` builds the request: every listed token becomes a placeholder such as `⟦tok:turn_open⟧`. This covers everything sent: goals, tool output, other agents' messages, the model's own history and thoughts, tool-call arguments, and tool names, descriptions and schemas.
+2. **Escape the prefix.** Literal `⟦tok:` in the source becomes `⟦tok:lit⟧`, so decoding is exact. Other brackets are untouched.
+3. **Decode model output once**, including tool arguments and what the human sees. A streaming display holds back a half-received placeholder.
+4. **Decode before checking.** Schema validation, policy rulings, approval hashes and diffs see the real bytes the tool will receive.
+5. **Store real text** in the event log and files. Placeholders exist only between the runtime and the model.
+6. **The token list is per model family**, in config. A model without a list is refused. The system prompt explains the placeholders.
+
+Gemma 4's list starts with `<|turn>`, `<turn|>`, `<|channel>`, `<channel|>`, `<|think|>`, `<|"|>`, `<|tool>`, `<tool|>`, `<|tool_call>`, `<tool_call|>`, `<|tool_response>` and `<tool_response|>`. Check it, including BOS and EOS, against the model's tokenizer. The Qwen and gpt-oss lists are not yet known. Copying a placeholder inside tool-call arguments is untested. A model could still emit a real token from its training and end a reply early; the completeness checks are the backstop.
+
 **Context assembly**
 
 Each agent's prompt holds its role prompt, its task spec, summaries of the relevant artifacts (by ID, not full text) and a sliding window of recent messages. When the prompt nears 70% of the context window, older turns are summarised into a note artifact.
@@ -521,7 +542,7 @@ pub trait Tool: Send + Sync {
 
 **Prompt injection**
 
-Tool outputs and fetched pages are data. They are wrapped and labelled as untrusted in prompts. Labelling is only a hint to the model. The protection is that gating, permissions and taint are enforced in code, so injected text cannot widen what an agent can do. It can still misuse what the agent is already allowed to do, which is why allowlists stay narrow.
+Tool outputs and fetched pages are data. They are wrapped and labelled as untrusted in prompts. Control tokens are replaced before anything reaches a model (see Control tokens). Labelling is only a hint to the model. The protection is that gating, permissions and taint are enforced in code, so injected text cannot widen what an agent can do. It can still misuse what the agent is already allowed to do, which is why allowlists stay narrow.
 
 ## Workspace layout and dependencies
 
@@ -597,6 +618,8 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] Scheduler: priority queue plus `Semaphore(slots)`, ageing, `queue_wait_ms`
 - [ ] Budgets enforced before each LLM call and spawn; `BudgetExceeded` escalation
 - [ ] `arena-tools`: workspace path confinement, `read_file`, `list_dir`, `write_file`, `note`; tool-call loop with schema validation
+- [ ] Control-token placeholders in `arena-llm`, with the token list per model family; must land before any tool output reaches a model
+- [ ] Keep reply segments in order and send thoughts back between tool calls
 - [ ] Tool policy: `rule()` returning Allow, Ask or Deny, run taint and the risk floor, designed so MCP tools fit later; table-driven tests
 - [ ] Timeouts on waits; `arena cancel <run|agent>` through `CancellationToken`
 - [ ] `arena inspect <run>`: agent tree, task states, tokens, queue wait

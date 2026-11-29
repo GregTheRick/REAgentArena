@@ -31,6 +31,7 @@ OpenAI-compatible API on Greg's Mac.
 
 ## Decisions settled in planning (not all are obvious from DESIGN.md)
 
+- **Thinking:** don't force interleaved thinking. Keep thoughts between tool calls; stay on the chat API, not raw mode.
 - **Actors.** This is meant to be a proper agent toolkit: agents are actors with their own mailboxes.
 - **MCP** tools are ordinary external tools behind the `Tool` trait, with the same policy and containment.
 - **Serialised first.** One LLM slot (`Semaphore(1)`), and Ollama keeps **one model loaded at a time**
@@ -73,6 +74,9 @@ OpenAI-compatible API on Greg's Mac.
    never widen permissions.
 7. **The model never sets its own oversight.** Rulings (Allow, Ask, Deny) come from your tool config and run
    taint. Unclassified tools are denied. The model can raise a step's risk above the computed floor, never lower it.
+8. **No content carries a control token into a model.** `arena-llm` replaces every listed token with a placeholder
+   in everything it sends, and decodes the reply before anything checks or uses it. Encode then decode returns
+   the original exactly. Not implemented yet: it must land before tools (DESIGN.md, "Control tokens").
 
 ## Target layout
 
