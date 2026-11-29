@@ -7,7 +7,7 @@ model       = "gemma4:31b-it-q4_K_M"
 temperature = 0.2
 json_schema = true      # Ollama enforces response_format json_schema
 max_context = 32768
-max_tokens  = 8192
+max_tokens  = 4096     # per reply; a plan normally needs under 1000
 thinking    = false
 stream      = true
 idle_timeout_secs = 60  # silence allowed once text is arriving
@@ -21,3 +21,9 @@ temperature = 0.0
 
 [scheduler]
 slots = 1
+
+# Per run, checked before every LLM call and fixed when the run starts.
+[budget]
+max_tokens    = 200000
+max_llm_steps = 20
+max_revisions = 3      # plans you may send back before the run fails

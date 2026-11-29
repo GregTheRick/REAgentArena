@@ -115,7 +115,7 @@ async fn measure(model: ModelConfig, goals: &[&str], label: &str) -> anyhow::Res
     let mut score = Score::default();
     for (index, goal) in goals.iter().enumerate() {
         let started = Instant::now();
-        let (plan, attempts) = arena_runtime::plan_goal(&backend, goal).await;
+        let (plan, attempts) = arena_runtime::plan_goal(&backend, goal, None).await;
         let seconds = started.elapsed().as_secs_f64();
         score.seconds += seconds;
         score.completion_tokens += attempts.usage.completion_tokens;

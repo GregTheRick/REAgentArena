@@ -65,6 +65,25 @@ impl Default for SchedulerConfig {
     }
 }
 
+/// Limits for one run.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BudgetConfig {
+    pub max_tokens: u64,
+    pub max_llm_steps: u32,
+    pub max_revisions: u8,
+}
+
+impl Default for BudgetConfig {
+    fn default() -> Self {
+        Self {
+            max_tokens: 200_000,
+            max_llm_steps: 20,
+            max_revisions: 3,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
@@ -87,6 +106,8 @@ pub struct Config {
     models: BTreeMap<String, Table>,
     #[serde(default)]
     pub scheduler: SchedulerConfig,
+    #[serde(default)]
+    pub budget: BudgetConfig,
     #[serde(skip)]
     base_url_override: Option<String>,
 }

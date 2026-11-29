@@ -78,6 +78,10 @@ pub enum LlmError {
     Stalled(u64),
     #[error("backend reply had no choices")]
     NoChoices,
+    #[error("budget exhausted: {0}")]
+    BudgetExhausted(String),
+    #[error("could not record the call: {0}")]
+    Recording(String),
     #[error("mock backend has no scripted reply left")]
     ScriptExhausted,
     #[error("no valid reply after {attempts} attempts; last error: {last_error}")]

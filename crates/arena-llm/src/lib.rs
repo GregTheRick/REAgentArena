@@ -10,6 +10,6 @@ pub use backend::{
     Capabilities, ChatRequest, ChatResponse, LlmBackend, LlmError, Message, MockBackend, Speaker,
     Timing, Usage,
 };
-pub use config::{Config, ConfigError, ModelConfig, SchedulerConfig};
+pub use config::{BudgetConfig, Config, ConfigError, ModelConfig, SchedulerConfig};
 pub use openai::OpenAiCompatible;
 pub use structured::{Attempts, MAX_RETRIES, structured};

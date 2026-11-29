@@ -14,7 +14,10 @@ OpenAI-compatible API on Greg's Mac.
 
 - The design was vetted on 2026-11-29: approval token, tool policy and sandboxing sections were revised.
 - Phase 0 is built: the seven-crate workspace, `arena run` and `arena bench`.
-  The default model is chosen. **Next:** Greg reviews the demo, then Phase 1.
+  The default model is chosen.
+- Phase 1 is built: event log, approval inbox, single-use tokens, revise loop and resume. `GatedAction` has only
+  `ExecutePlan`; other variants and events arrive with the phases that need them. Executing an approved plan is a
+  stub until Phase 2. **Next:** Greg reviews the demo, then Phase 2 (ask for the first real goal first).
 
 ## How Greg wants to work
 

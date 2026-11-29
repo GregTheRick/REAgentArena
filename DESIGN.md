@@ -600,13 +600,13 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 
 ### Phase 1 — The human gate and the event log (days 2–4)
 
-- [ ] `arena-core`: IDs, `Event`, `GatedAction`, `Decision`, `ApprovalRequest`
-- [ ] `arena-store`: SQLite schema, `append(event)`, `load(run_id)`, artifact put/get
-- [ ] `arena-hitl`: `ApprovalToken` (private fields), minted only from a recorded `Decision::Approve*` bound to the action hash; `ApprovalConsumed` committed before execution
-- [ ] CLI inbox: `arena approvals` lists pending requests; approve, edit (`$EDITOR`), reject or comment
-- [ ] Supervisor revise loop: reject or comment feeds back and produces a new plan version with a diff
-- [ ] `execute_gated(action, token)` checks the hash and single use; tests cover a wrong hash, a consumed approval after resume and a missing token
-- [ ] `arena resume <run>` folds events into `RunState` and continues
+- [x] `arena-core`: IDs, `Event`, `GatedAction`, `Decision`, `ApprovalRequest`
+- [x] `arena-store`: SQLite schema, `append(event)`, `load(run_id)`, artifact put/get
+- [x] `arena-hitl`: `ApprovalToken` (private fields), minted only from a recorded `Decision::Approve*` bound to the action hash; `ApprovalConsumed` committed before execution
+- [x] CLI inbox: `arena approvals` lists pending requests; approve, edit (`$EDITOR`), reject or comment
+- [x] Supervisor revise loop: reject or comment feeds back and produces a new plan version with a diff
+- [x] `execute_gated(action, token)` checks the hash and single use; tests cover a wrong hash, a consumed approval after resume and a missing token
+- [x] `arena resume <run>` folds events into `RunState` and continues
 
 **Done when:** you kill the process while it waits for approval, resume, approve, and the run continues.
 
