@@ -1,0 +1,20 @@
+# Model registry. ARENA_LLM_BASE_URL overrides every base_url.
+
+[models.default]
+backend     = "openai_compatible"
+base_url    = "http://localhost:11434/v1"
+model       = "gemma4:31b-it-q4_K_M"
+temperature = 0.2
+json_schema = true      # Ollama enforces response_format json_schema
+max_context = 32768
+max_tokens  = 8192
+thinking    = false
+seed        = 42
+
+[models.reviewer]
+inherits    = "default"
+model       = "qwen3.8:27b-q4_K_M"
+temperature = 0.0
+
+[scheduler]
+slots = 1

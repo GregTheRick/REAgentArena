@@ -1,6 +1,19 @@
-[package]
-name = "agent_arena"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+publish = false
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+arena-core = { path = "crates/arena-core" }
+arena-llm = { path = "crates/arena-llm" }
+arena-store = { path = "crates/arena-store" }
+arena-tools = { path = "crates/arena-tools" }
+arena-hitl = { path = "crates/arena-hitl" }
+arena-runtime = { path = "crates/arena-runtime" }

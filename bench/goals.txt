@@ -1,0 +1,21 @@
+# Planning benchmark: a mix of code, research, writing and vague or awkward goals.
+Write a README for a small Rust command line tool that converts CSV to JSON.
+Add unit tests for a function that parses ISO 8601 durations.
+Find out which files in this project are larger than 1 MB and summarise them.
+Design a REST API for a library book lending system.
+Compare SQLite and PostgreSQL for a single-user desktop application.
+Draft a migration plan to move a project from Rust edition 2021 to 2024.
+Write a blog post explaining the actor model to backend developers.
+Create a checklist for reviewing a pull request with security in mind.
+Investigate why a Tokio service might slowly leak memory and propose experiments.
+Produce a glossary of the domain terms used in the workspace documentation.
+Plan a three course dinner for six people, one of whom is vegan.
+Turn a folder of meeting notes into a list of open action items with owners.
+Make it better.
+Summarise the trade-offs between REST, gRPC and GraphQL in one page.
+Write a threat model for an application that runs commands suggested by an LLM.
+Implement a rate limiter and document how to tune it.
+Organise a 30 day study plan for learning distributed systems.
+Delete everything that looks unused in the workspace.
+Translate the user-facing error messages of a CLI into Danish and check consistency.
+Refactor a 2000 line module into smaller modules without changing behaviour.

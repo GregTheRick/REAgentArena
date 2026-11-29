@@ -1,0 +1,21 @@
+[package]
+name = "arena-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arena-core.workspace = true
+arena-llm.workspace = true
+arena-store.workspace = true
+arena-tools.workspace = true
+arena-hitl.workspace = true
+serde_json = "1.0.154"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
