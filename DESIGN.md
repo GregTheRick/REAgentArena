@@ -35,11 +35,11 @@ The phase column maps each requirement to the task plan below.
 | FR-02 | A supervisor produces a structured Plan: steps, assignee role, acceptance criteria, risk level and dependencies. | P0 |
 | FR-03 | No plan step executes until the human has approved the plan. | P1 |
 | FR-04 | The human can approve, approve with edits, reject with a reason, or comment. The supervisor receives the decision and revises. | P1 |
-| FR-05 | Gated actions (plan execution, final deliverable, external side effects, budget increase, spawning beyond limits) always require approval. | P1 |
+| FR-05 | Gated actions (plan execution, final deliverable, irreversible external effects, sandbox permissions beyond the default, promoting changes, budget increase, spawning beyond limits) require approval. | P1 |
 | FR-06 | All runs are recorded as events and can be resumed after a crash or restart. | P1 |
 | FR-07 | Supervisors spawn agents with a role, model, tool allowlist and budget. | P2 |
 | FR-08 | Agents communicate only through typed messages on the bus, addressed by agent ID. | P2 |
-| FR-09 | Agents call tools from their allowlist; arguments are validated against the tool's JSON schema. | P2 |
+| FR-09 | Agents call tools from their allowlist; arguments are validated against the tool's JSON schema, and policy rules each call Allow, Ask or Deny. | P2 |
 | FR-10 | The human can pause or cancel a run or any subtree at any time. | P2 |
 | FR-11 | The human can inspect a run: agent tree, task states, messages, token use, pending approvals. | P2 |
 | FR-12 | A supervisor can request a review of any artifact; the reviewer returns a structured verdict (pass, revise, fail). | P3 |
@@ -53,7 +53,7 @@ NFR-01 and NFR-02 matter most: they make the system safe to leave running.
 
 | ID | Requirement |
 | --- | --- |
-| NFR-01 | **Gate enforced in code.** A gated action runs only with an approval token minted by the human interface and bound to a hash of that exact action. Agents cannot create tokens or approval events. |
+| NFR-01 | **Gate enforced in code.** A gated action runs only with an approval token bound to a hash of that action and its inputs, minted from a recorded human decision. Agents cannot create tokens or approval events, or reach the database or approval CLI. |
 | NFR-02 | **Bounded execution.** Hard limits per run and per agent: tokens, LLM steps, children, depth, revisions per artifact and wall-clock time. |
 | NFR-03 | **Durability.** A crash at any point resumes from the event log without repeating a side effect unnoticed. |
 | NFR-04 | **Backend swap by config.** Each model entry declares capability flags (JSON schema output, tool calls, context size). |
@@ -61,7 +61,7 @@ NFR-01 and NFR-02 matter most: they make the system safe to leave running.
 | NFR-06 | **Structured output.** Every agent output parses into a Rust type. A malformed reply is retried with the parse error (max 2), then the step fails. |
 | NFR-07 | **Observability.** Tracing spans per agent and task; tokens, latency and queue wait recorded per LLM call. |
 | NFR-08 | **Reproducibility.** Each LLM call records the model, parameters, seed and prompt hash; replay mode serves recorded responses. |
-| NFR-09 | **Sandboxing.** Tools are confined to the run's workspace; there is no network by default; secrets never enter prompts. |
+| NFR-09 | **Containment.** File tools are confined to the run's workspace. Anything that executes code runs in a sandbox with no network by default. Network tools are ruled per call. Secrets never enter prompts. |
 | NFR-10 | **Local-first.** One binary, SQLite, runs on one MacBook with no cloud dependency. |
 
 ## Architecture overview
@@ -75,12 +75,12 @@ flowchart TB
     SUP[Supervisor: plans, spawns, escalates] --- BUS[Message bus: typed envelopes, all logged]
     WRK[Workers: one plan step each] --- BUS
     REV[Reviewer: fresh context, verdicts] --- BUS
-    BUS --- EXE[Executor: acts only with a valid, unused token]
+    BUS --- EXE[Executor: policy ruling, then a valid, unused token]
     POL[Policy and budgets] --- EXE
   end
   HITL <-- requests / tokens --> EXE
   RT -- LLM calls --> SCH[Scheduler: 1 slot, by priority] --> OLL[Ollama, local]
-  EXE -- tool calls --> TOOLS[arena-tools: workspace sandbox]
+  EXE -- tool calls --> TOOLS[arena-tools: workspace files and Sandbox]
   RT -- events --> STORE[arena-store: SQLite event log]
 ```
 
@@ -88,7 +88,7 @@ Supervisors only plan and delegate. Every model call queues in the scheduler, ev
 
 ## Core domain model
 
-The core types live in `arena-core`, which has no IO. The important design choice is `ApprovalToken`: its fields are private and only `arena-hitl` can construct it, so the compiler enforces part of NFR-01.
+The core types live in `arena-core`, which has no IO. The exception is `ApprovalToken`, which is defined in `arena-hitl`: Rust privacy is per module, so a type with private fields in `arena-core` could not be constructed by `arena-hitl` (see the gate below for what this does and does not guarantee).
 
 ```rust
 // ---- identity ----
@@ -128,7 +128,8 @@ pub struct PlanStep {
     pub description: String,
     pub assignee_role: String,
     pub acceptance_criteria: Vec<String>,
-    pub risk: Risk,                // drives review + gating policy
+    pub tools: Vec<ToolName>,      // what the step may use; enforced by the runtime
+    pub risk: Risk,                // the model's suggestion; can only raise the computed floor
     pub depends_on: Vec<StepId>,
 }
 pub enum Risk { Low, Medium, High }
@@ -143,7 +144,7 @@ pub enum Message {
     Answer { text: String },
     HumanDecision { approval: ApprovalId, decision: Decision },
 }
-pub struct Envelope { pub from: AgentId, pub to: AgentId, pub run: RunId, pub msg: Message }
+pub struct Envelope { pub id: MessageId, pub from: AgentId, pub to: AgentId, pub run: RunId, pub msg: Message }
 
 pub enum Verdict { Pass, Revise { findings: Vec<Finding> }, Fail { reason: String } }
 pub struct Finding { pub severity: Severity, pub issue: String, pub location: Option<String>, pub suggestion: Option<String> }
@@ -152,7 +153,9 @@ pub struct Finding { pub severity: Severity, pub issue: String, pub location: Op
 pub enum GatedAction {
     ExecutePlan { plan: ArtifactId },
     Deliver { artifact: ArtifactId },
-    ExternalToolCall { tool: ToolName, args: serde_json::Value },
+    ToolCall { tool: ToolName, tool_hash: blake3::Hash, args: serde_json::Value },
+    RunSandboxed { spec: SandboxSpec },          // only when beyond the default policy
+    PromoteChanges { diff: ArtifactId },
     Spawn { spec: AgentSpec },      // only when beyond budget/depth
     BudgetIncrease { agent: AgentId, delta: Budget },
 }
@@ -173,13 +176,13 @@ pub enum Decision {
     Comment { text: String },       // "revise and ask again"
 }
 
-pub struct ApprovalToken { approval: ApprovalId, action_hash: blake3::Hash } // private fields
-
 // ---- events (the source of truth) ----
 pub enum Event {
     RunStarted { goal: String },
     AgentSpawned { id: AgentId, spec: AgentSpec },
     MessageSent(Envelope),
+    MessageProcessed { agent: AgentId, message: MessageId },
+    ToolRuled { agent: AgentId, call_id: Ulid, ruling: Ruling, reasons: Vec<String> },
     LlmCalled { agent: AgentId, model: ModelRef, prompt_hash: Hash, usage: Usage, queue_wait_ms: u64, response: ArtifactId },
     ToolInvoked { agent: AgentId, call_id: Ulid, tool: ToolName, args: Value },
     ToolCompleted { call_id: Ulid, output: ArtifactId },
@@ -187,6 +190,7 @@ pub enum Event {
     TaskStateChanged { task: TaskId, from: TaskState, to: TaskState },
     ApprovalRequested(ApprovalRequest),
     ApprovalResolved { id: ApprovalId, decision: Decision },  // written only by arena-hitl
+    ApprovalConsumed { id: ApprovalId },                      // committed before the action runs
     BudgetExceeded { agent: AgentId, limit: BudgetKind },
     RunFinished { outcome: Outcome },
 }
@@ -214,13 +218,27 @@ Plans, final deliveries and high-risk steps pass through Awaiting approval. Low-
 
 ## Human-in-the-loop gate
 
-Approval is a capability. The executor's only path to a gated action is `execute_gated(action, &ApprovalToken)`. It re-hashes the action and refuses if the hash differs from the one the human approved, so an agent cannot change a plan after you sign it off.
+Approval is a capability. The executor's only path to a gated action is `execute_gated(action, token)`, which takes the token **by value** so it cannot be reused. It re-hashes the action and refuses if the hash differs from the one the human approved, so an agent cannot change a plan after you sign it off.
+
+```rust
+// in arena-hitl: private fields, no Clone, Copy, Default or Deserialize
+pub struct ApprovalToken { approval: ApprovalId, action_hash: blake3::Hash }
+```
+
+**What the hash covers.** Everything that changes what the action does: its arguments, the tool definition's hash and, for anything that executes, the workspace snapshot, environment and sandbox policy. Hashing only a script such as `build.sh` is not enough, because it can source other files or call other tools. The hash is taken over a canonical serialisation.
+
+**Single use survives restarts.** `ApprovalConsumed` is committed before the action runs. `arena-hitl` never mints a token for a consumed approval; an action that was consumed but not completed is an uncertain side effect (see resume).
+
+**Limits of the guarantee.** The type system stops bugs from skipping the gate. It is not the whole boundary: `arena approvals` is a separate process, so the running process mints the token from an `ApprovalResolved` row. Whoever can write the database or run the approval CLI can approve. Both must be unreachable from every tool and sandbox.
 
 | Action | Gated by default | Configurable |
 | --- | --- | --- |
 | Execute a plan (root or sub-plan) | Always | No |
 | Deliver the final result of the run | Always | No |
-| Tool call with external side effects (network write, outside workspace, shell) | Always | No |
+| Irreversible external effect (send, publish, push, delete remotely, spend) | Always | No |
+| Other tool calls | By the tool policy: Allow, Ask or Deny | Yes |
+| Run code with more than the default sandbox policy | Always | No |
+| Promote a sandbox's changes into the run workspace | Yes | Yes |
 | Budget increase for an agent or the run | Always | No |
 | Spawn beyond the budget or depth limit | Always | No |
 | High-risk step inside an approved plan | Yes | Yes |
@@ -238,8 +256,91 @@ Approval is a capability. The executor's only path to a gated action is `execute
 
 - Requests never time out into approval. A pending request waits indefinitely and survives restarts.
 - Each token is single-use and bound to one action hash; replaying it is refused.
+- Static analysis of a command (for example spotting `curl | sh`) may add a warning or raise scrutiny. It never lowers it.
 - To avoid approval fatigue, gate few things and show the evidence. A request with no review attached for a high-risk step is flagged in the inbox.
 - Later: a Telegram or Discord bot posts the same request with buttons, so you can approve from your phone.
+
+## Tool policy: what needs approval
+
+The model is never asked whether something is safe, and a tool's own claims are not believed. MCP annotations such as `readOnlyHint` are hints and are untrusted unless the server is trusted ([MCP blog](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/)).
+
+**Classification.** You classify each tool when you install it, in config:
+
+```rust
+pub struct ToolPolicy {
+    pub reads_private: bool,      // can return data you would not publish
+    pub ingests_untrusted: bool,  // web pages, emails, issues, third-party files
+    pub egress: bool,             // can send data off the machine
+    pub irreversible: bool,       // cannot be undone, or spends money
+    pub executes_code: bool,      // must go through the sandbox
+    pub definition_hash: Hash,    // name + description + schema at classification time
+}
+
+pub enum Ruling { Allow, Ask, Deny }
+
+// arena-core: pure. Inputs are config and run history, never LLM claims.
+pub fn rule(tool: Option<&ToolPolicy>, args: &Value, run: &RunTaint) -> Ruling;
+```
+
+**Rules**
+
+- An unclassified tool is denied.
+- Arguments matter: path and host allowlists are checked per call.
+- **Taint:** once a run has both read private data and ingested untrusted content, every call with `egress` is at least Ask. This is the "lethal trifecta" ([background](https://simonwillison.net/2025/Apr/11/camel/)). Taint is never cleared within a run.
+- `irreversible` is always at least Ask.
+- If a tool's definition hash changes, it becomes unclassified again. Descriptions also enter prompts, so a changed description is an injection risk.
+- **Risk floor:** a step's effective risk is the higher of the floor computed from its `tools` and the model's suggested `risk`. The model can raise it, never lower it.
+
+## Sandboxing
+
+An LLM cannot be sandboxed and does not need to be: it only emits text. Two things are controlled instead: whether a call is made (the policy above) and what the executing process can reach (the sandbox).
+
+**Do not predict, contain.** The framework does not try to work out what a script will do. Behaviour can depend on `eval`, downloaded content, environment variables or compiled binaries, so no analysis of the call tree can guarantee safety.
+
+```rust
+#[async_trait]
+pub trait Sandbox: Send + Sync {
+    // runs argv against a snapshot; the real workspace is never touched
+    async fn run(&self, spec: &SandboxSpec) -> Result<SandboxOutput, SandboxError>; // output + diff
+}
+pub struct SandboxSpec { pub argv: Vec<String>, pub snapshot: ArtifactId, pub env: BTreeMap<String, String>, pub policy: SandboxPolicy }
+```
+
+**Default policy**
+
+1. **Clean start:** exec an argument list with no implicit shell, an empty environment plus an explicit allowlist, a fixed `PATH`, an empty `HOME` and no startup files. This shuts out aliases, `PATH` hijacks, `BASH_ENV`, `.zshenv` and exported functions from the host.
+2. **Throwaway filesystem:** a copy of the workspace (APFS clones are cheap), a read-only toolchain and nothing else visible.
+3. **No network.** When granted, only named hosts through a proxy.
+4. **Limits** on time, memory, processes and disk.
+
+Inside the default policy, running needs no approval. Changes reach the run workspace only through `PromoteChanges`, approved against the diff's hash. Checks such as `cargo check` discard their changes.
+
+**External effects cannot be staged.** A sent email or pushed commit has no throwaway copy, so it is gated before it happens, at the tool call or the network proxy. Allowing a host also allows whatever the credentials permit there.
+
+**The guarantee** is not "this script is safe" but "whatever it does stays inside these limits, assuming the sandbox holds".
+
+**Mechanism: [Apple `container`](https://github.com/apple/container).** Each container runs in its own lightweight Linux VM, so it does not share the host kernel or a VM with other containers. The runtime calls the `container` command (no new crate) behind the `Sandbox` trait, so the mechanism stays swappable. It is not installed yet.
+
+| Need | How |
+| --- | --- |
+| Filesystem | `--read-only` root; mount only the throwaway workspace copy; read-only inputs with `--mount …,readonly` |
+| Limits | `--cpus`, `--memory` (defaults 4 CPUs, 1 GiB), `--ulimit nproc=<n>`; wall-clock and disk limits enforced by the runtime |
+| Privileges | `--cap-drop ALL` |
+| Toolchain | An image with dependencies already fetched, pinned by digest; the digest is part of the approval hash |
+
+- **Network isolation is unverified.** No `--network none` is documented. `container network create --internal` is described as host-only, which could still reach host services such as Ollama. Test this before anything relies on it; if the default policy's "no network" cannot be met, revisit the choice.
+- A named-host allowlist needs a filtering proxy that is the container's only route out.
+- Linux only: it cannot build or test macOS or iOS code.
+- Each container is a VM next to a large loaded model, so run one or two at a time.
+
+**MCP servers**
+
+| Server type | Contained by | Not contained |
+| --- | --- | --- |
+| Local (stdio child process) | The sandbox: files, network, environment, secrets | What it does with access you grant |
+| Remote (HTTP) | Only which calls and data are sent, and the token's scopes | Anything on the server's side |
+
+Use four layers: exposure (per-agent tool allowlist), policy (per call), containment (sandbox) and narrow credentials.
 
 ## Review design
 
@@ -247,7 +348,7 @@ Review runs in two stages: cheap deterministic checks first, then an independent
 
 **Pipeline for every reviewed artifact**
 
-1. **Deterministic checks:** schema validation, plus artifact-specific checks such as `cargo check` or tests for code, link and file-existence checks, and checking each claim against its cited tool output.
+1. **Deterministic checks:** schema validation, link and file-existence checks, checking that cited artifacts exist, and artifact-specific checks such as `cargo check` or tests for code. Any check that executes code (including `cargo check`, which runs `build.rs` and proc macros) runs only in the sandbox.
 2. **LLM review:** a Reviewer agent with fresh context receives only the artifact, the step's acceptance criteria and the cited source artifacts. It is told to look for problems and to pass only when there is no blocking finding.
 3. **Verdict:** Pass, Revise with findings (severity, issue, location, suggestion), or Fail with a reason.
 
@@ -262,6 +363,8 @@ Review runs in two stages: cheap deterministic checks first, then an independent
 **Grounding: the claim ledger**
 
 Workers must cite the tool-output artifacts that back factual claims (`citations` on `Result`). Reviewers get those sources and flag any claim that has no citation or contradicts its source. On a small local model this is likely to catch more than a second opinion from the same model would, because the check is against evidence rather than against similar intuition.
+
+Whether a claim is actually supported by its source is an LLM judgement, made in stage 2. Reviewers read untrusted content, so a verdict never lowers gating.
 
 **Diversity on one Mac**
 
@@ -284,7 +387,7 @@ pub trait LlmBackend: Send + Sync {
 
 pub struct Scheduler {
     slots: Arc<Semaphore>,                  // 1 today, N later (NFR-05)
-    queue: Mutex<BinaryHeap<QueuedCall>>,   // ordered by priority, then age
+    queue: Mutex<Vec<QueuedCall>>,          // scanned on each free slot, so ageing just works
 }
 ```
 
@@ -325,6 +428,7 @@ slots = 1
 - JSON Schema is generated from the Rust types with `schemars` and sent as `response_format: json_schema` (or Ollama's `format` field).
 - The reply is parsed with `serde`. If parsing fails, the call is re-prompted with the error, at most twice (NFR-06).
 - Keep schemas small and flat; small models handle shallow structures far better.
+- A parsed value is then validated semantically. For a `Plan`: at least one step, unique step IDs, no missing dependencies and no cycles. Failures count as parse failures.
 
 **Context assembly**
 
@@ -343,7 +447,7 @@ The target machine is a 14-inch MacBook Pro with an M5 Pro and 48 GB of unified 
 
 - **One model loaded at a time:** `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`. Each switch reloads a model from disk, so the scheduler serves calls for the loaded model first.
 - **Batch the reviews:** reviews queue until their artifacts are ready and then run together, so a run swaps to the reviewer model once per batch rather than once per artifact.
-- **Context:** set the length explicitly (`OLLAMA_CONTEXT_LENGTH`, or `num_ctx` per request). With only one model loaded, 32K or more fits.
+- **Context:** set the length explicitly with `OLLAMA_CONTEXT_LENGTH`. `num_ctx` is a native-API option and is not expected to work on the OpenAI-compatible endpoint (verify in Phase 0). With only one model loaded, 32K or more fits.
 - **Thinking mode:** Gemma 4 can reason step by step before answering. Benchmark structured output with it both off and on.
 - **Check the tags:** confirm the exact model tags with `ollama list` after pulling.
 - **Later, in parallel:** keeping two models loaded needs both, plus their caches, under the GPU limit. The limit can be raised with `sudo sysctl iogpu.wired_limit_mb=<MB>`, which resets on reboot.
@@ -375,36 +479,33 @@ CREATE INDEX events_run ON events(run_id, seq);
 **Rules**
 
 - **Write before acting.** A state change counts only once its event is committed. For tools: commit `ToolInvoked`, execute, then commit `ToolCompleted`.
-- **Resume:** load the run's events in order, fold them into `RunState` (agent tree, task states, mailboxes, pending approvals, budgets used), then re-create the agent actors and re-queue their pending work.
-- **Uncertain side effects:** if a `ToolInvoked` has no matching `ToolCompleted`, a tool marked idempotent is re-run; anything else is escalated to the supervisor, and to the human if it was external.
+- **Resume:** load the run's events in order, fold them into `RunState` (agent tree, task states, mailboxes as sent minus processed, pending and consumed approvals, run taint, budgets used), then re-create the agent actors and re-queue their pending work.
+- **Uncertain side effects:** if a `ToolInvoked` has no matching `ToolCompleted`, a tool marked idempotent is re-run; anything else is escalated to the supervisor, and to the human if it had egress or was irreversible.
 - **Large payloads** (prompts, responses, tool outputs) go into `artifacts`; events reference them by hash, which keeps the log small and de-duplicates.
 - **Replay:** `arena replay <run>` drives the runtime with `ReplayBackend` and recorded tool outputs. It is your main debugging tool and the basis of regression tests.
 
 ## Tools, sandboxing and budgets
 
-Each tool declares its side-effect class, and that class decides gating. Budgets are checked in the runtime before every LLM call and spawn, never left to the model.
+Each tool has a `ToolPolicy` held in config (built-ins ship with defaults), and the policy decides gating. The tool does not classify itself. Budgets are checked in the runtime before every LLM call and spawn, never left to the model.
 
 ```rust
-pub enum SideEffect { None, Workspace, External }
-
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn name(&self) -> ToolName;
     fn description(&self) -> &str;
     fn schema(&self) -> schemars::Schema;   // args, validated before call
-    fn side_effect(&self) -> SideEffect;    // External => always gated
     fn idempotent(&self) -> bool;
     async fn call(&self, args: Value, ctx: &ToolCtx) -> Result<ToolOutput, ToolError>;
 }
 ```
 
-| Tool | Side effect | Phase | Notes |
+| Tool | Policy | Phase | Notes |
 | --- | --- | --- | --- |
-| `read_file`, `list_dir` | None | P2 | Paths canonicalised; must stay inside `runs/<run_id>/workspace` |
-| `write_file` | Workspace | P2 | Same path rule; every write stored as an artifact (gives diffs) |
-| `note` | None | P2 | Agent scratchpad stored as an artifact |
-| `web_fetch` | None (read-only) | P4 | GET only, size cap; output stored as an artifact and labelled untrusted |
-| `run_command` | External | P4 | Runs in a container with no network by default; gated until it is sandboxed |
+| `read_file`, `list_dir` | Workspace read | P2 | Paths canonicalised; must stay inside `runs/<run_id>/workspace` |
+| `write_file` | Workspace write | P2 | Same path rule; every write stored as an artifact (gives diffs) |
+| `note` | Internal | P2 | Agent scratchpad stored as an artifact |
+| `web_fetch` | Egress, ingests untrusted | P4 | GET can leak data in the URL, so hosts are allowlisted and others are Ask; size cap; output stored and labelled untrusted |
+| `run_command` | Executes code | P4 | Only through the `Sandbox` trait; not offered without it |
 
 **Budget enforcement**
 
@@ -415,7 +516,7 @@ pub trait Tool: Send + Sync {
 
 **Prompt injection**
 
-Tool outputs and fetched pages are data. They are wrapped and labelled as untrusted in prompts. Because gating and permissions are enforced in code, injected text cannot widen what an agent can do.
+Tool outputs and fetched pages are data. They are wrapped and labelled as untrusted in prompts. Labelling is only a hint to the model. The protection is that gating, permissions and taint are enforced in code, so injected text cannot widen what an agent can do. It can still misuse what the agent is already allowed to do, which is why allowlists stay narrow.
 
 ## Workspace layout and dependencies
 
@@ -429,7 +530,7 @@ agent-arena/
 │  ├─ arena-core/          # ids, domain types, Event, policy rules — no IO
 │  ├─ arena-llm/           # LlmBackend, OpenAiCompatible, Mock, Replay, Scheduler
 │  ├─ arena-store/         # SQLite event store, artifacts, projections
-│  ├─ arena-tools/         # Tool trait + builtins, workspace sandbox
+│  ├─ arena-tools/         # Tool trait + builtins, workspace paths, Sandbox trait
 │  ├─ arena-hitl/          # ApprovalRequest/Decision, token minting, CLI inbox
 │  ├─ arena-runtime/       # actors, bus, supervision tree, budgets, executor
 │  └─ arena-cli/           # binary: run, approvals, inspect, resume, replay
@@ -465,6 +566,7 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] `arena-llm`: `ChatRequest`/`ChatResponse` structs and an `OpenAiCompatible::chat` built on `reqwest`, non-streaming
 - [ ] Load the model registry from `arena.toml`
 - [ ] `arena-core`: `Plan`, `PlanStep`, `Risk` with `serde` and `schemars` derives
+- [ ] Validate parsed plans: non-empty, unique IDs, no missing dependencies, no cycles
 - [ ] Ask for `json_schema` output, parse into `Plan`, retry up to twice with the parse error
 - [ ] `arena run "<goal>"` prints the parsed plan
 
@@ -474,10 +576,10 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 
 - [ ] `arena-core`: IDs, `Event`, `GatedAction`, `Decision`, `ApprovalRequest`
 - [ ] `arena-store`: SQLite schema, `append(event)`, `load(run_id)`, artifact put/get
-- [ ] `arena-hitl`: `ApprovalToken` (private fields), minted only from a `Decision::Approve*` bound to the action hash
+- [ ] `arena-hitl`: `ApprovalToken` (private fields), minted only from a recorded `Decision::Approve*` bound to the action hash; `ApprovalConsumed` committed before execution
 - [ ] CLI inbox: `arena approvals` lists pending requests; approve, edit (`$EDITOR`), reject or comment
 - [ ] Supervisor revise loop: reject or comment feeds back and produces a new plan version with a diff
-- [ ] `execute_gated(action, &token)` checks the hash and single use; tests cover a wrong hash, a reused token and a missing token
+- [ ] `execute_gated(action, token)` checks the hash and single use; tests cover a wrong hash, a consumed approval after resume and a missing token
 - [ ] `arena resume <run>` folds events into `RunState` and continues
 
 **Done when:** you kill the process while it waits for approval, resume, approve, and the run continues.
@@ -487,9 +589,10 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] Agent actor: mpsc mailbox, step loop (receive → assemble context → LLM → act), persisted state
 - [ ] Message bus: `Envelope` routing by `AgentId`, every message logged as an event
 - [ ] Supervisor spawns one worker per plan step with role, model, tools and budget, respecting `depends_on`
-- [ ] Scheduler: priority `BinaryHeap` plus `Semaphore(slots)`, ageing, `queue_wait_ms`
+- [ ] Scheduler: priority queue plus `Semaphore(slots)`, ageing, `queue_wait_ms`
 - [ ] Budgets enforced before each LLM call and spawn; `BudgetExceeded` escalation
 - [ ] `arena-tools`: workspace sandbox, `read_file`, `list_dir`, `write_file`, `note`; tool-call loop with schema validation
+- [ ] Tool policy: `rule()` returning Allow, Ask or Deny, run taint and the risk floor, designed so MCP tools fit later; table-driven tests
 - [ ] Timeouts on waits; `arena cancel <run|agent>` through `CancellationToken`
 - [ ] `arena inspect <run>`: agent tree, task states, tokens, queue wait
 
@@ -500,7 +603,9 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] Reviewer role with fresh-context prompt assembly (artifact + criteria + cited sources only)
 - [ ] `Verdict` and `Finding` types; revise loop capped by `max_revisions`, then escalation
 - [ ] Review policy by risk (see the review design)
-- [ ] Deterministic check hook: schema validation first, then a pluggable check such as `cargo check` for code artifacts
+- [ ] Deterministic check hook: schema validation first, then pluggable checks
+- [ ] Install Apple `container` and prove the network is cut off (internet, LAN and host services such as Ollama)
+- [ ] Implement `Sandbox` on it; only then add checks that execute code, such as `cargo check`
 - [ ] Claim ledger: workers cite artifact IDs; the reviewer flags claims that are uncited or contradicted
 - [ ] Attach verdicts to approval requests and flag high-risk requests that have none
 
@@ -512,9 +617,9 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] `ReplayBackend` and `arena replay <run>`; regression tests from recorded runs
 - [ ] Approvals from your phone through a Telegram or Discord bot, or a small web UI
 - [ ] Trace viewer: agent tree, timeline, who blocked whom
-- [ ] `web_fetch`, and `run_command` in a container
+- [ ] `web_fetch` with a host allowlist, and `run_command` through the `Sandbox` with change promotion
 - [ ] More than one LLM slot; several models loaded in parallel
-- [ ] MCP tools via `rmcp`
+- [ ] MCP tools via `rmcp`: local servers sandboxed, definitions pinned by hash, unclassified tools denied
 
 ## Risks and open questions
 
@@ -527,7 +632,8 @@ The biggest risk is the local model's planning quality, not the Rust. Narrow tas
 | Approval fatigue | You rubber-stamp, so the gate loses its value | Gate few actions, attach evidence and diffs, flag high-risk requests with no review |
 | Reviewer shares the author's blind spots | False passes | Reviewer from another model family, plus deterministic checks and the claim ledger |
 | Context overflow on long runs | Degraded output | Artifacts by reference, summaries at 70% of context |
-| Prompt injection via tool output | Agent misled | Untrusted labelling; permissions and gates enforced in code |
+| Prompt injection via tool output | Agent misled | Permissions, taint and gates enforced in code; narrow allowlists |
+| Sandbox escape or over-broad grant | Host or account compromised | Default-deny policy, narrow credentials, one VM per container |
 | Scope creep versus "ASAP" | MVP slips | Strict "done when" per phase; anything else goes to Phase 4 |
 
 **Open questions**
@@ -535,4 +641,7 @@ The biggest risk is the local model's planning quality, not the Rust. Narrow tas
 - [ ] Answered: 14-inch MacBook Pro, M5 Pro, 48 GB. See Hardware and models.
 - [ ] What is the first real goal you'll give it (code, research reports, something else)? This decides the first tools and deterministic checks.
 - [ ] Is a CLI inbox enough for approvals until Phase 4, or do you want phone approvals earlier?
+- [x] Answered: independent actors. The aim is a proper agent toolkit.
+- [x] Answered: agents can use MCP. An MCP tool is just another external tool behind the `Tool` trait, under the same policy and containment.
+- [x] Answered: Apple `container` is the sandbox, subject to the network isolation test in Phase 3.
 - [ ] What's the project name? "Agent Arena" is a working title.

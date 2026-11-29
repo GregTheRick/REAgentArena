@@ -14,6 +14,7 @@ OpenAI-compatible API on Greg's Mac.
 
 - The repo is a fresh `cargo new` binary crate `agent_arena` (edition 2024) with a hello-world `src/main.rs`.
   `DESIGN.md` and this file are committed (`Initial setup with Claude`).
+- The design was vetted on 2026-11-29: approval token, tool policy and sandboxing sections were revised.
 - Nothing from `DESIGN.md` is implemented yet. **Next: Phase 0** (bottom of this file).
 
 ## How Greg wants to work
@@ -26,11 +27,13 @@ OpenAI-compatible API on Greg's Mac.
   stop, show Greg how to run the demo, and wait for his go-ahead before starting the next phase.
 - **Assume an expert reader.** Greg is a senior Rust engineer (Tokio, Rocket) and a security champion, so skip
   Rust basics. Do briefly explain design choices specific to agents and LLMs (in commit messages or notes).
-- **Git:** one branch per phase (`phase-0-skeleton`, `phase-1-gate`, …), small focused commits.
+- **Git:** for now, work on the current branch (`greg/phase0`); don't create others. Small focused commits.
   Don't push or open PRs unless asked.
 
 ## Decisions settled in planning (not all are obvious from DESIGN.md)
 
+- **Actors.** This is meant to be a proper agent toolkit: agents are actors with their own mailboxes.
+- **MCP** tools are ordinary external tools behind the `Tool` trait, with the same policy and containment.
 - **Serialised first.** One LLM slot (`Semaphore(1)`), and Ollama keeps **one model loaded at a time**
   (`OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`). Swapping models costs a reload, so among
   calls of equal priority the scheduler serves the model that is already loaded, and reviews are batched.
@@ -44,25 +47,33 @@ OpenAI-compatible API on Greg's Mac.
   - These tags are **unverified**: confirm with `ollama list` and keep them in `arena.toml`, never in code.
 - **Hardware:** MacBook Pro 14", M5 Pro, 48 GB unified memory. The GPU can use about 37 GiB by default.
 - **Approvals:** a CLI inbox until Phase 4.
-- **Risk-based gating and review** as described in DESIGN.md (plan execution, final delivery, external
-  side effects and budget increases are always gated).
+- **Risk-based gating and review** as described in DESIGN.md (plan execution, final delivery, irreversible
+  external effects and budget increases are always gated).
+- **Contain, don't predict.** Never rely on analysing what code will do. Anything that executes code
+  (including `cargo check`) waits until the `Sandbox` trait exists.
+- **Sandbox:** Apple `container` (one lightweight Linux VM per container), called as a command behind the
+  `Sandbox` trait. Its network isolation is unverified: test it before relying on it.
 
 ## Invariants: never break these, and give each one a test
 
-1. **The gate lives in code.** Gated actions run only through `execute_gated(action, &ApprovalToken)`. The token
-   is bound to the blake3 hash of the exact action and is single-use. `ApprovalToken` can only be built inside
-   `arena-hitl`: private fields, and no `Clone`, `Copy`, `Default` or `Deserialize`. Nothing an LLM outputs
-   can produce a token or an `ApprovalResolved` event.
+1. **The gate lives in code.** Gated actions run only through `execute_gated(action, token)`, token by value.
+   It is bound to the blake3 hash of the action and all its inputs, and is single-use, including across
+   restarts (`ApprovalConsumed` is committed first). `ApprovalToken` is defined in `arena-hitl`: private
+   fields, and no `Clone`, `Copy`, `Default` or `Deserialize`. Nothing an LLM outputs can produce a token or
+   an `ApprovalResolved` event. No tool or sandbox can reach the database or the approval CLI.
 2. **Budgets** (tokens, steps, children, depth, revisions, deadlines) are checked by the runtime before
    every LLM call and every spawn, never left to the model.
 3. **Write before acting.** An event is committed before its effect counts: `ToolInvoked` → execute → `ToolCompleted`.
    Resume replays the events in order.
 4. **Typed LLM output.** Every reply is parsed with serde against a schema generated with `schemars`.
    On a parse failure, retry with the error at most twice, then fail the step.
-5. **Sandboxed tools.** Tools work only inside `runs/<run_id>/workspace`, with paths canonicalised.
-   `SideEffect::External` is always gated.
+5. **Contained tools.** File tools work only inside `runs/<run_id>/workspace`, with paths canonicalised.
+   Code runs only through the `Sandbox` (clean environment, throwaway filesystem, no network by default).
+   Irreversible external effects are always gated.
 6. **Untrusted content.** Tool output and fetched content are labelled as untrusted data in prompts and can
    never widen permissions.
+7. **The model never sets its own oversight.** Rulings (Allow, Ask, Deny) come from your tool config and run
+   taint. Unclassified tools are denied. The model can raise a step's risk above the computed floor, never lower it.
 
 ## Target layout
 
@@ -92,14 +103,17 @@ cargo fmt --all
   Record what works as the model's `json_schema` capability flag.
 - Gemma 4 has a step-by-step "thinking" mode. Benchmark structured output with it off and on.
 - `runs/` and `*.db` belong in `.gitignore`.
+- On 2026-11-29: Ollama 0.40.19, and only `gemma4:31b-it-q4_K_M` is pulled (not the `gemma4:31b` tag in the
+  examples). The Phase 0 benchmark needs the other models pulled. Apple `container` is not installed yet.
 
 ## Phase 0: start here
 
 Goal: any goal string turns into a valid `Plan` struct from the local model.
 
-1. Create a `phase-0-skeleton` branch.
+1. Stay on the current branch.
 2. Set up the Cargo workspace and the seven crates (stubs are fine except the ones below). Set up `tracing-subscriber` in the CLI.
-3. `arena-core`: `Plan`, `PlanStep`, `Risk` (serde + schemars derives), plus the ID newtypes.
+3. `arena-core`: `Plan`, `PlanStep`, `Risk` (serde + schemars derives), plus the ID newtypes. Validate parsed plans
+   (non-empty, unique step IDs, no missing dependencies, no cycles).
 4. `arena-llm`: `ChatRequest` / `ChatResponse`, an `LlmBackend` trait, `OpenAiCompatible` (non-streaming) and
    `MockBackend`. Load the model registry from `arena.toml` (see the TOML example in DESIGN.md, "LLM backend and scheduler").
 5. Structured-output helper: schema from `schemars` → request → serde parse → retry with the error (max 2).
