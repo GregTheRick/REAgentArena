@@ -20,7 +20,7 @@ Agent Arena is a single-binary Rust runtime. A human gives a goal to a root supe
 | Concurrency | 1 LLM slot, serialised | N slots, several backends |
 | Review | Other model family (loaded in turn), fresh context, deterministic checks | Several reviewer models, models loaded in parallel |
 | Human interface | CLI approval inbox | Telegram/Discord bot, web UI |
-| Tools | Workspace file tools | Sandboxed shell, web fetch, MCP |
+| Tools | Workspace file tools; sandbox for checks that execute code | `run_command`, web fetch, MCP |
 | Persistence | SQLite event log, resume | Replay debugger, metrics |
 
 **Non-goals for v0.1:** multi-user access, distributed nodes, fine-tuning, a polished GUI, and any tool that touches money, email or external accounts.
@@ -35,7 +35,7 @@ The phase column maps each requirement to the task plan below.
 | FR-02 | A supervisor produces a structured Plan: steps, assignee role, acceptance criteria, risk level and dependencies. | P0 |
 | FR-03 | No plan step executes until the human has approved the plan. | P1 |
 | FR-04 | The human can approve, approve with edits, reject with a reason, or comment. The supervisor receives the decision and revises. | P1 |
-| FR-05 | Gated actions (plan execution, final deliverable, irreversible external effects, sandbox permissions beyond the default, promoting changes, budget increase, spawning beyond limits) require approval. | P1 |
+| FR-05 | Gated actions (plan execution, final deliverable, irreversible external effects, sandbox permissions beyond the default, budget increase, spawning beyond limits) require approval; high-risk steps and promoting sandbox changes do by default. | P1 |
 | FR-06 | All runs are recorded as events and can be resumed after a crash or restart. | P1 |
 | FR-07 | Supervisors spawn agents with a role, model, tool allowlist and budget. | P2 |
 | FR-08 | Agents communicate only through typed messages on the bus, addressed by agent ID. | P2 |
@@ -152,9 +152,10 @@ pub struct Finding { pub severity: Severity, pub issue: String, pub location: Op
 // ---- human in the loop ----
 pub enum GatedAction {
     ExecutePlan { plan: ArtifactId },
+    ExecuteStep { plan: ArtifactId, step: StepId },  // high-risk steps
     Deliver { artifact: ArtifactId },
     ToolCall { tool: ToolName, tool_hash: blake3::Hash, args: serde_json::Value },
-    RunSandboxed { spec: SandboxSpec },          // only when beyond the default policy
+    RunSandboxed { spec: SandboxSpec },          // only when beyond the default policy; SandboxSpec is a core type
     PromoteChanges { diff: ArtifactId },
     Spawn { spec: AgentSpec },      // only when beyond budget/depth
     BudgetIncrease { agent: AgentId, delta: Budget },
@@ -182,7 +183,7 @@ pub enum Event {
     AgentSpawned { id: AgentId, spec: AgentSpec },
     MessageSent(Envelope),
     MessageProcessed { agent: AgentId, message: MessageId },
-    ToolRuled { agent: AgentId, call_id: Ulid, ruling: Ruling, reasons: Vec<String> },
+    ToolRuled { agent: AgentId, call_id: Ulid, ruling: Ruling, policy: Option<ToolPolicy>, reasons: Vec<String> },
     LlmCalled { agent: AgentId, model: ModelRef, prompt_hash: Hash, usage: Usage, queue_wait_ms: u64, response: ArtifactId },
     ToolInvoked { agent: AgentId, call_id: Ulid, tool: ToolName, args: Value },
     ToolCompleted { call_id: Ulid, output: ArtifactId },
@@ -249,7 +250,7 @@ pub struct ApprovalToken { approval: ApprovalId, action_hash: blake3::Hash }
 1. An agent proposes a gated action. The runtime writes `ApprovalRequested` and marks that agent's subtree Blocked. Agents outside the subtree carry on.
 2. The CLI inbox (`arena approvals`) shows the summary, a diff against the previous version, attached review verdicts, and tokens used so far.
 3. You choose Approve, Edit (opens the action's JSON in `$EDITOR`), Reject with a reason, or Comment.
-4. `arena-hitl` writes `ApprovalResolved`. On approval it mints the token; otherwise it sends the decision to the requesting supervisor as `HumanDecision`, and the supervisor revises and asks again.
+4. `arena approvals` records your decision as `ApprovalResolved` through `arena-hitl`. The running process picks it up from the database. On approval its `arena-hitl` mints the token; otherwise the decision goes to the requesting supervisor as `HumanDecision`, and the supervisor revises and asks again.
 5. The scheduler wakes the blocked subtree.
 
 **Rules**
@@ -289,6 +290,7 @@ pub fn rule(tool: Option<&ToolPolicy>, args: &Value, run: &RunTaint) -> Ruling;
 - **Taint:** once a run has both read private data and ingested untrusted content, every call with `egress` is at least Ask. This is the "lethal trifecta" ([background](https://simonwillison.net/2025/Apr/11/camel/)). Taint is never cleared within a run.
 - `irreversible` is always at least Ask.
 - If a tool's definition hash changes, it becomes unclassified again. Descriptions also enter prompts, so a changed description is an injection risk.
+- Taint is rebuilt on resume from the policy recorded in `ToolRuled`, so a later config change cannot remove it.
 - **Risk floor:** a step's effective risk is the higher of the floor computed from its `tools` and the model's suggested `risk`. The model can raise it, never lower it.
 
 ## Sandboxing
@@ -302,8 +304,11 @@ An LLM cannot be sandboxed and does not need to be: it only emits text. Two thin
 pub trait Sandbox: Send + Sync {
     // runs argv against a snapshot; the real workspace is never touched
     async fn run(&self, spec: &SandboxSpec) -> Result<SandboxOutput, SandboxError>; // output + diff
+    // long-running process with piped stdin/stdout, for local MCP servers
+    async fn spawn(&self, spec: &SandboxSpec) -> Result<SandboxProcess, SandboxError>;
 }
-pub struct SandboxSpec { pub argv: Vec<String>, pub snapshot: ArtifactId, pub env: BTreeMap<String, String>, pub policy: SandboxPolicy }
+// in arena-core, because GatedAction carries it
+pub struct SandboxSpec { pub image: ImageDigest, pub argv: Vec<String>, pub snapshot: ArtifactId, pub env: BTreeMap<String, String>, pub policy: SandboxPolicy }
 ```
 
 **Default policy**
@@ -428,7 +433,7 @@ slots = 1
 - JSON Schema is generated from the Rust types with `schemars` and sent as `response_format: json_schema` (or Ollama's `format` field).
 - The reply is parsed with `serde`. If parsing fails, the call is re-prompted with the error, at most twice (NFR-06).
 - Keep schemas small and flat; small models handle shallow structures far better.
-- A parsed value is then validated semantically. For a `Plan`: at least one step, unique step IDs, no missing dependencies and no cycles. Failures count as parse failures.
+- A parsed value is then validated semantically. For a `Plan`: at least one step, unique step IDs, no missing dependencies, no cycles and only known tool names (the prompt lists them). Failures count as parse failures.
 
 **Context assembly**
 
@@ -447,7 +452,7 @@ The target machine is a 14-inch MacBook Pro with an M5 Pro and 48 GB of unified 
 
 - **One model loaded at a time:** `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`. Each switch reloads a model from disk, so the scheduler serves calls for the loaded model first.
 - **Batch the reviews:** reviews queue until their artifacts are ready and then run together, so a run swaps to the reviewer model once per batch rather than once per artifact.
-- **Context:** set the length explicitly with `OLLAMA_CONTEXT_LENGTH`. `num_ctx` is a native-API option and is not expected to work on the OpenAI-compatible endpoint (verify in Phase 0). With only one model loaded, 32K or more fits.
+- **Context:** set the length explicitly with `OLLAMA_CONTEXT_LENGTH`. The OpenAI-compatible endpoint has no way to set it per request ([Ollama docs](https://docs.ollama.com/api/openai-compatibility)); the other option is a Modelfile with `PARAMETER num_ctx`. With only one model loaded, 32K or more fits.
 - **Thinking mode:** Gemma 4 can reason step by step before answering. Benchmark structured output with it both off and on.
 - **Check the tags:** confirm the exact model tags with `ollama list` after pulling.
 - **Later, in parallel:** keeping two models loaded needs both, plus their caches, under the GPU limit. The limit can be raised with `sudo sysctl iogpu.wired_limit_mb=<MB>`, which resets on reboot.
@@ -534,7 +539,7 @@ agent-arena/
 │  ├─ arena-hitl/          # ApprovalRequest/Decision, token minting, CLI inbox
 │  ├─ arena-runtime/       # actors, bus, supervision tree, budgets, executor
 │  └─ arena-cli/           # binary: run, approvals, inspect, resume, replay
-└─ runs/<run_id>/workspace # per-run sandbox (gitignored)
+└─ runs/<run_id>/workspace # per-run workspace (gitignored); the database lives outside it
 ```
 
 Dependency direction: `core` ← `llm`, `store`, `tools` ← `hitl` ← `runtime` ← `cli`. `core` depends on nothing in the workspace.
@@ -566,7 +571,7 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] `arena-llm`: `ChatRequest`/`ChatResponse` structs and an `OpenAiCompatible::chat` built on `reqwest`, non-streaming
 - [ ] Load the model registry from `arena.toml`
 - [ ] `arena-core`: `Plan`, `PlanStep`, `Risk` with `serde` and `schemars` derives
-- [ ] Validate parsed plans: non-empty, unique IDs, no missing dependencies, no cycles
+- [ ] Validate parsed plans: non-empty, unique IDs, no missing dependencies, no cycles, only known tool names (`read_file`, `list_dir`, `write_file`, `note`)
 - [ ] Ask for `json_schema` output, parse into `Plan`, retry up to twice with the parse error
 - [ ] `arena run "<goal>"` prints the parsed plan
 
@@ -591,7 +596,7 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 - [ ] Supervisor spawns one worker per plan step with role, model, tools and budget, respecting `depends_on`
 - [ ] Scheduler: priority queue plus `Semaphore(slots)`, ageing, `queue_wait_ms`
 - [ ] Budgets enforced before each LLM call and spawn; `BudgetExceeded` escalation
-- [ ] `arena-tools`: workspace sandbox, `read_file`, `list_dir`, `write_file`, `note`; tool-call loop with schema validation
+- [ ] `arena-tools`: workspace path confinement, `read_file`, `list_dir`, `write_file`, `note`; tool-call loop with schema validation
 - [ ] Tool policy: `rule()` returning Allow, Ask or Deny, run taint and the risk floor, designed so MCP tools fit later; table-driven tests
 - [ ] Timeouts on waits; `arena cancel <run|agent>` through `CancellationToken`
 - [ ] `arena inspect <run>`: agent tree, task states, tokens, queue wait
@@ -638,7 +643,7 @@ The biggest risk is the local model's planning quality, not the Rust. Narrow tas
 
 **Open questions**
 
-- [ ] Answered: 14-inch MacBook Pro, M5 Pro, 48 GB. See Hardware and models.
+- [x] Answered: 14-inch MacBook Pro, M5 Pro, 48 GB. See Hardware and models.
 - [ ] What is the first real goal you'll give it (code, research reports, something else)? This decides the first tools and deterministic checks.
 - [ ] Is a CLI inbox enough for approvals until Phase 4, or do you want phone approvals earlier?
 - [x] Answered: independent actors. The aim is a proper agent toolkit.

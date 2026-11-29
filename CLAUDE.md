@@ -44,7 +44,7 @@ OpenAI-compatible API on Greg's Mac.
   - Reviewer: `qwen3.8:27b` (dense), a different family so it doesn't share the author's blind spots.
     `qwen3.6:35b` (MoE, much faster) is the fallback if 3.8 proves too slow in the benchmark.
   - Second reviewer for high-risk steps: `gpt-oss:20b`.
-  - These tags are **unverified**: confirm with `ollama list` and keep them in `arena.toml`, never in code.
+  - These tags exist in the Ollama library (checked 2026-11-29). Keep them in `arena.toml`, never in code.
 - **Hardware:** MacBook Pro 14", M5 Pro, 48 GB unified memory. The GPU can use about 37 GiB by default.
 - **Approvals:** a CLI inbox until Phase 4.
 - **Risk-based gating and review** as described in DESIGN.md (plan execution, final delivery, irreversible
@@ -103,8 +103,9 @@ cargo fmt --all
   Record what works as the model's `json_schema` capability flag.
 - Gemma 4 has a step-by-step "thinking" mode. Benchmark structured output with it off and on.
 - `runs/` and `*.db` belong in `.gitignore`.
-- On 2026-11-29: Ollama 0.40.19, and only `gemma4:31b-it-q4_K_M` is pulled (not the `gemma4:31b` tag in the
-  examples). The Phase 0 benchmark needs the other models pulled. Apple `container` is not installed yet.
+- On 2026-11-29: Ollama 0.40.19 with `gemma4:31b-it-q4_K_M` and `gemma4:26b-a4b-it-q4_K_M` pulled (not the short
+  tags in the examples, so use these in `arena.toml`). The benchmark also needs the Qwen models. Apple
+  `container` is not installed yet.
 
 ## Phase 0: start here
 
@@ -113,7 +114,7 @@ Goal: any goal string turns into a valid `Plan` struct from the local model.
 1. Stay on the current branch.
 2. Set up the Cargo workspace and the seven crates (stubs are fine except the ones below). Set up `tracing-subscriber` in the CLI.
 3. `arena-core`: `Plan`, `PlanStep`, `Risk` (serde + schemars derives), plus the ID newtypes. Validate parsed plans
-   (non-empty, unique step IDs, no missing dependencies, no cycles).
+   (non-empty, unique step IDs, no missing dependencies, no cycles, only known tool names).
 4. `arena-llm`: `ChatRequest` / `ChatResponse`, an `LlmBackend` trait, `OpenAiCompatible` (non-streaming) and
    `MockBackend`. Load the model registry from `arena.toml` (see the TOML example in DESIGN.md, "LLM backend and scheduler").
 5. Structured-output helper: schema from `schemars` → request → serde parse → retry with the error (max 2).
