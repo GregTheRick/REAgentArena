@@ -12,10 +12,9 @@ OpenAI-compatible API on Greg's Mac.
 
 ## Current state (2026-11-29)
 
-- The repo is a fresh `cargo new` binary crate `agent_arena` (edition 2024) with a hello-world `src/main.rs`.
-  `DESIGN.md` and this file are committed (`Initial setup with Claude`).
 - The design was vetted on 2026-11-29: approval token, tool policy and sandboxing sections were revised.
-- Nothing from `DESIGN.md` is implemented yet. **Next: Phase 0** (bottom of this file).
+- Phase 0 is built: the seven-crate workspace, `arena run` and `arena bench`.
+  **Next:** Greg reviews the demo and picks the default model, then Phase 1.
 
 ## How Greg wants to work
 
@@ -98,10 +97,10 @@ cargo fmt --all
 - Ollama runs on the **macOS host** at `http://localhost:11434/v1`. If you're in a VM or sandbox, localhost may not
   reach the host. Take the base URL from `arena.toml`, overridable by the `ARENA_LLM_BASE_URL` env var.
   Never hard-code it.
-- Structured output: try `response_format: {type: "json_schema", …}` on `/v1/chat/completions` first.
-  If the installed Ollama ignores it, fall back to the native `/api/chat` with `format: <schema>`.
-  Record what works as the model's `json_schema` capability flag.
-- Gemma 4 has a step-by-step "thinking" mode. Benchmark structured output with it off and on.
+- Structured output: Ollama 0.40.19 enforces `response_format: json_schema` on `/v1/chat/completions`
+  (checked 2026-11-29), so the native `/api/chat` fallback is not implemented. The model never reads that
+  schema, so it is also put in the prompt.
+- Thinking is turned off with `reasoning_effort: "none"` (`thinking = false` in `arena.toml`).
 - `runs/` and `*.db` belong in `.gitignore`.
 - On 2026-11-29: Ollama 0.40.19 with `gemma4:31b-it-q4_K_M` and `gemma4:26b-a4b-it-q4_K_M` pulled (not the short
   tags in the examples, so use these in `arena.toml`). The benchmark also needs the Qwen models. Apple

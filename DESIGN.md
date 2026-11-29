@@ -566,14 +566,14 @@ The plan has five phases. Each ends in a demo you can run, so the system works e
 
 ### Phase 0 — Today: from goal to a parsed plan (\~3–4 h)
 
-- [ ] Create the Cargo workspace and the seven empty crates; add `tracing-subscriber` to the CLI
+- [x] Create the Cargo workspace and the seven empty crates; add `tracing-subscriber` to the CLI
 - [ ] Install Ollama, pull gemma4:31b, gemma4:26b, qwen3.8:27b and qwen3.6:35b, and check `/v1/chat/completions` with curl; run 20 goals through each model and record tokens per second and how many plans parse
-- [ ] `arena-llm`: `ChatRequest`/`ChatResponse` structs and an `OpenAiCompatible::chat` built on `reqwest`, non-streaming
-- [ ] Load the model registry from `arena.toml`
-- [ ] `arena-core`: `Plan`, `PlanStep`, `Risk` with `serde` and `schemars` derives
-- [ ] Validate parsed plans: non-empty, unique IDs, no missing dependencies, no cycles, only known tool names (`read_file`, `list_dir`, `write_file`, `note`)
-- [ ] Ask for `json_schema` output, parse into `Plan`, retry up to twice with the parse error
-- [ ] `arena run "<goal>"` prints the parsed plan
+- [x] `arena-llm`: `ChatRequest`/`ChatResponse` structs and an `OpenAiCompatible::chat` built on `reqwest`, non-streaming
+- [x] Load the model registry from `arena.toml`
+- [x] `arena-core`: `Plan`, `PlanStep`, `Risk` with `serde` and `schemars` derives
+- [x] Validate parsed plans: non-empty, unique IDs, no missing dependencies, no cycles, only known tool names (`read_file`, `list_dir`, `write_file`, `note`)
+- [x] Ask for `json_schema` output, parse into `Plan`, retry up to twice with the parse error
+- [x] `arena run "<goal>"` prints the parsed plan
 
 **Done when:** any goal turns into a valid `Plan` struct from the local model.
 
